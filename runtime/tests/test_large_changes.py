@@ -65,6 +65,24 @@ class LargeChangesTest(GitWorkspaceTest):
         self.assertEqual(archived["actual_path_count"], len(paths))
         self.assertEqual(archived["staged_path_count"], len(paths))
 
+    def test_claim_limit_explains_directory_scope_without_granting_authority(self) -> None:
+        plane = resolve(self.root)
+        events = set((plane.state_root / "events").glob("*.json"))
+        with self.assertRaisesRegex(ValueError, "a Claim may declare at most 128 paths") as raised:
+            create_claim(
+                self.root, scope="bulk", owner="agent-a", run_id="run-a",
+                task="broad output", paths=[f"generated/file-{index}.txt" for index in range(129)],
+            )
+        message = str(raised.exception)
+        self.assertIn("129 declared", message)
+        self.assertIn("declarations, not changed files", message)
+        self.assertIn("git-tree", message)
+        self.assertIn("directory scopes matching ownership", message)
+        self.assertNotIn("decompose", message)
+        self.assertFalse((plane.state_root / "claims/bulk.json").exists())
+        self.assertEqual(set((plane.state_root / "events").glob("*.json")), events)
+        self.assertEqual(self._claim()["status"], "active")
+
     def test_direct_commit_1093_long_paths_without_argv_limit(self) -> None:
         self._claim()
         paths = self._files(self.root, 1093, long_paths=True)
@@ -111,6 +129,68 @@ class LargeChangesTest(GitWorkspaceTest):
         )
         self._assert_published(published, paths, str(result["result_tree"]))
 
+    def test_result_declaration_limit_allows_one_directory_scoped_direct_commit(self) -> None:
+        result_ids = []
+        paths = []
+        for group, indices in enumerate((range(64), range(64, 129))):
+            declared = [f"generated/file-{index}.txt" for index in indices]
+            scope = f"part-{group}"
+            create_claim(
+                self.root, scope=scope, owner="agent-a", run_id="run-a",
+                task="output part", paths=declared,
+            )
+            for path in declared:
+                target = self.root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("generated output\n")
+            result_id = f"result-{group}"
+            work_results.complete_claim(
+                self.root, result_id=result_id, scope=scope, owner="agent-a", run_id="run-a",
+                summary="output ready", validation_evidence="output checked",
+            )
+            result_ids.append(result_id)
+            paths.extend(declared)
+        plane = resolve(self.root)
+        results_before = {
+            result_id: (plane.state_root / "work-results" / f"{result_id}.json").read_bytes()
+            for result_id in result_ids
+        }
+        base = git(self.root, "rev-parse", "HEAD")
+        (self.root / "other.txt").write_text("unrelated dirty\n")
+        with self.assertRaisesRegex(ValueError, "publish-results combines at most 128 declared paths") as raised:
+            canonical_git.commit_results(
+                self.root, result_ids=result_ids, owner="agent-a", run_id="run-a",
+                summary="all output", validation_evidence="all output checked",
+            )
+        message = str(raised.exception)
+        self.assertIn("129 declared", message)
+        self.assertIn("declarations, not changed files", message)
+        self.assertIn("direct-commit", message)
+        self.assertIn("reviewing inherited work and resolving overlaps", message)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), base)
+        self.assertEqual(git(self.root, "diff", "--cached", "--name-only"), "")
+        self.assertFalse(list((plane.state_root / "direct-commits/active").glob("*.json")))
+        for result_id, before in results_before.items():
+            self.assertEqual(
+                (plane.state_root / "work-results" / f"{result_id}.json").read_bytes(), before,
+            )
+
+        claim = self._claim()
+        self.assertEqual(claim["status"], "pending-baseline")
+        work_results.accept_baseline(
+            self.root, scope="bulk", owner="agent-a", run_id="run-a",
+            baseline_sha256=str(claim["baseline"]["baseline_sha256"]),
+        )
+        projection = declared_projection(
+            self.root, plane, ["generated"], base, require_changes=True,
+        )
+        published = canonical_git.commit(
+            self.root, scope="bulk", owner="agent-a", run_id="run-a",
+            summary="all output", validation_evidence="combined inherited output checked",
+        )
+        self._assert_published(published, sorted(paths), str(projection["expected_index_tree"]))
+        self.assertEqual(git(self.root, "rev-list", "--count", f"{base}..HEAD"), "1")
+
     def test_microtransaction_still_rejects_129_changed_files(self) -> None:
         self._claim()
         join_run(self.root, run_id="run-b", owner="agent-b", task="parallel change")
@@ -135,11 +215,23 @@ class LargeChangesTest(GitWorkspaceTest):
             contention_id=contention_id, reason="bounded candidate",
         )
         base = git(self.root, "rev-parse", "HEAD")
-        self._files(Path(str(started["checkout"])), 129)
-        with self.assertRaisesRegex(ValueError, "microtransaction changes more than 128"):
+        checkout = Path(str(started["checkout"]))
+        paths = self._files(checkout, 129)
+        with self.assertRaisesRegex(ValueError, "microtransaction changes more than 128") as raised:
             transactions.prepare(
                 self.root, transaction_id=str(started["transaction_id"]), owner="agent-b",
                 owner_run_id="run-b", summary="oversized candidate",
             )
+        message = str(raised.exception)
+        self.assertIn("129 changed paths", message)
+        self.assertIn("only to parallel-tx", message)
+        self.assertIn("preserve the checkout", message)
+        self.assertIn("active shared-workspace Claim", message)
+        self.assertIn("direct-commit", message)
+        self.assertNotIn("decompose", message)
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), base)
         self.assertFalse((self.root / "generated").exists())
+        self.assertEqual(git(checkout, "rev-list", "--count", f"{base}..HEAD"), "1")
+        self.assertTrue(all((checkout / path).is_file() for path in paths))
+        record = resolve(self.root).state_root / "transactions/active" / f"{started['transaction_id']}.json"
+        self.assertEqual(json.loads(record.read_text())["status"], "active")
