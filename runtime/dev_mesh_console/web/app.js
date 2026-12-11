@@ -1,4 +1,4 @@
-import { applyTranslations, diagnosticLabel, eventLabel, language, t, toggleLanguage } from "/i18n.js";
+import { applyTranslations, diagnosticLabel, eventLabel, language, setLanguage, t } from "/i18n.js";
 import { dashboardPresentation } from "/dashboard_presentation.js";
 import {createRootPicker} from "/root_picker.js";
 import {activeWorkGroups, createActivityHistory} from "/activity_history.js";
@@ -144,8 +144,10 @@ function projectNames() {
 }
 
 function updateStatus(kind, key) {
-  nodes["connection-status"].className = `status-pill is-${kind}`;
-  nodes["connection-status"].textContent = t(key);
+  const status = nodes["connection-status"];
+  const label = t(key);
+  status.className = `status-pill is-${kind}`;
+  if (status.textContent !== label) status.textContent = label;
 }
 
 function diagnosticDisposition(item) {
@@ -171,7 +173,6 @@ function updateTopbarActions() {
     ["refresh", state.collecting ? "actions.refreshing" : "actions.refresh"],
     ["repair-discovery", state.repairingDiscovery ? "actions.discoveryRepairing" : "actions.discoveryRepair"],
     ["language", "actions.language"],
-    ["theme", "actions.theme"],
   ];
   labels.forEach(([id, key]) => {
     const node = nodes[id];
@@ -179,7 +180,13 @@ function updateTopbarActions() {
     node.title = label;
     node.setAttribute("aria-label", label);
   });
-  nodes.language.textContent = language() === "zh" ? "EN" : "中";
+  for (const option of nodes.language.querySelectorAll("[data-language]")) {
+    option.setAttribute("aria-pressed", String(option.dataset.language === language()));
+  }
+  const theme = document.documentElement.dataset.theme ?? "system";
+  const themeLabel = `${t("actions.theme")} · ${t(`theme.${theme}`)}`;
+  nodes.theme.title = themeLabel;
+  nodes.theme.setAttribute("aria-label", themeLabel);
   nodes.refresh.classList.toggle("is-loading", state.collecting);
   nodes.refresh.setAttribute("aria-busy", String(state.collecting));
   nodes["repair-discovery"].classList.toggle("is-loading", state.repairingDiscovery);
@@ -189,7 +196,8 @@ function updateTopbarActions() {
 
 function renderMetrics(presentation) {
   const dashboard = state.dashboard;
-  const grouped = partitionDiagnostics(dashboardDiagnostics());
+  const diagnostics = dashboardDiagnostics();
+  const grouped = partitionDiagnostics(diagnostics);
   const hasCritical = grouped.action.some((item) => item.severity === "critical") || dashboard.collector.last_error;
   const diagnosticTone = hasCritical ? "danger" : grouped.action.length ? "attention" : "neutral";
   const values = [
@@ -198,24 +206,23 @@ function renderMetrics(presentation) {
     ["collaborations", t("metrics.collaborations"), dashboard.coordination?.relation_count ?? 0, "neutral"],
     ["diagnostics", t("metrics.diagnostics"), grouped.action.length, diagnosticTone],
   ];
-  nodes.metrics.classList.toggle("is-quiet", presentation.quiet);
-  nodes.metrics.classList.toggle("is-workbench", presentation.showWorkbench);
   nodes.metrics.replaceChildren(...values.map(([key, label, value, tone]) => {
-    const card = document.createElement("button");
-    card.type = "button";
+    const card = document.createElement(key !== "diagnostics" || diagnostics.length ? "button" : "div");
     card.className = `metric-card ${tone}`;
-    card.addEventListener("click", () => {
-      const target = key === "diagnostics" ? "diagnostics-panel" : key === "workspaces" ? "projects-panel" : ["runs", "authority"].includes(key) ? "activity-panel" : "flow-panel";
-      const panel = document.getElementById(target);
-      if (panel.tagName === "DETAILS") {panel.open = true; state.flowDisclosureTouched = true;}
-      if (!panel.hidden) panel.scrollIntoView({block: "start"});
-    });
+    if (card.tagName === "BUTTON") {
+      card.type = "button";
+      card.addEventListener("click", () => {
+        const target = key === "diagnostics" ? "diagnostics-panel" : ["runs", "authority"].includes(key) ? "activity-panel" : "flow-panel";
+        const panel = document.getElementById(target);
+        openLinkedSection(panel);
+        if (!panel.hidden) panel.scrollIntoView({block: "start"});
+      });
+    }
     card.dataset.metric = key;
-    const text = document.createElement("span");
-    text.textContent = label;
+    const caption = div("metric-caption", label);
     const number = document.createElement("strong");
     number.textContent = typeof value === "number" ? formatNumber(value) : value;
-    card.append(text, number);
+    card.append(caption, number);
     return card;
   }));
 }
@@ -243,20 +250,18 @@ function insightCard(title, primary, facts, detail = "") {
   return card;
 }
 
-function renderQuietSummary(presentation) {
+function renderQuietSummary() {
   const selectedProject = state.dashboard.projects.find((item) => item.workspace_id === state.workspace);
   const card = div("quiet-summary-card");
   const mark = div("quiet-summary-mark", "✓");
   const copy = div("quiet-summary-copy");
-  const eyebrow = document.createElement("span");
-  eyebrow.textContent = t("quiet.eyebrow");
   const title = document.createElement("strong");
   title.textContent = t("quiet.title");
   const body = document.createElement("p");
   body.textContent = t(selectedProject ? "quiet.bodyScoped" : "quiet.bodyAll", {
     project: selectedProject?.name ?? "",
   });
-  copy.append(eyebrow, title, body);
+  copy.append(title, body);
   card.append(mark, copy);
   nodes.insights.classList.remove("is-workbench");
   nodes.insights.classList.add("is-quiet");
@@ -271,27 +276,29 @@ function renderContentionWorkbench(presentation) {
   const workbench = div(`contention-workbench ${presentation.attention ? "is-active" : "is-recent"}`);
   const heading = div("contention-workbench-heading");
   const copy = div("contention-workbench-copy");
-  const eyebrow = document.createElement("span");
-  eyebrow.textContent = t(presentation.attention ? "contention.eyebrowActive" : "contention.eyebrowRecent");
   const title = document.createElement("strong");
   title.textContent = t(`contention.title${phase}`);
   const body = document.createElement("p");
   body.textContent = t(`contention.body${phase}`);
-  copy.append(eyebrow, title, body);
-  const status = document.createElement("span");
-  status.className = "contention-workbench-status";
-  status.textContent = t(presentation.attention ? "contention.status.active"
-    : pendingWait ? "contention.status.waiting" : "contention.status.resolved");
-  heading.append(copy, status);
+  copy.append(title, body);
+  heading.append(copy);
+  if (!presentation.activeContentionCount) {
+    const status = document.createElement("span");
+    status.className = "contention-workbench-status";
+    status.textContent = t(presentation.attention ? "contention.status.active"
+      : pendingWait ? "contention.status.waiting" : "contention.status.resolved");
+    heading.append(status);
+  }
 
   const list = div("contention-list");
   const paths = operational.contention?.hot_paths ?? [];
-  presentation.contentions.forEach((contention, index) => {
+  const names = projectNames();
+  presentation.contentions.forEach((contention) => {
     const card = div("contention-card");
     const cardHeading = div("contention-card-heading");
     const identity = div("contention-card-identity");
     const label = document.createElement("strong");
-    label.textContent = t("contention.itemTitle", {number: formatNumber(index + 1)});
+    label.textContent = names.get(contention.workspaceId) || t("history.contention");
     const meta = document.createElement("span");
     meta.textContent = [short(contention.contentionId, 28), formatTime(contention.updatedAt ?? contention.openedAt)].filter(Boolean).join(" · ");
     identity.append(label, meta);
@@ -372,7 +379,7 @@ function renderInsights(presentation) {
     return;
   }
   if (presentation.quiet) {
-    renderQuietSummary(presentation);
+    renderQuietSummary();
     return;
   }
   nodes.insights.classList.remove("is-quiet", "is-workbench");
@@ -485,8 +492,6 @@ function renderProjectCollaboration(presentation) {
 }
 
 function renderProjects(presentation) {
-  nodes["work-status-grid"].hidden = presentation.showWorkbench && presentation.attention;
-  if (nodes["work-status-grid"].hidden) return;
   nodes["projects-panel"].hidden = !presentation.showProjects;
   nodes["work-status-grid"].classList.toggle("is-activity-only", !presentation.showProjects);
   const projects = visibleProjects()
@@ -600,6 +605,7 @@ function renderDiagnostics() {
     audit: formatNumber(groups.audit.length),
   });
   nodes["diagnostics-panel"].hidden = values.length === 0;
+  document.querySelector('.section-nav a[href="#diagnostics-panel"]').hidden = values.length === 0;
   nodes["lower-grid"].classList.toggle("is-audit-only", values.length === 0);
   if (!values.length) {
     nodes.diagnostics.replaceChildren();
@@ -826,7 +832,9 @@ function render() {
   renderDiagnostics();
   renderEvents();
   archiveHistory.update(state.workspace, projectNames());
-  nodes["generated-at"].textContent = formatTime(state.dashboard.generated_at);
+  const collectedAt = state.dashboard.collector?.last_success_at;
+  nodes["generated-at"].dateTime = collectedAt || "";
+  nodes["generated-at"].textContent = formatTime(collectedAt);
   nodes["protocol-version"].textContent = state.dashboard.protocol_version;
   const groups = partitionDiagnostics(dashboardDiagnostics());
   const needsAttention = groups.action.length > 0 || state.dashboard.collector.last_error;
@@ -861,7 +869,7 @@ async function loadDashboard() {
   if (!state.dashboard) updateStatus("loading", "status.loading");
   const query = new URLSearchParams({window: String(state.window), limit: "240"});
   if (state.workspace) query.set("workspace", state.workspace);
-  history.replaceState(null, "", `?${query}`);
+  history.replaceState(null, "", `?${query}${location.hash}`);
   try {
     const value = await request(`/api/dashboard?${query}`, {signal: state.loadController.signal});
     if (generation !== state.loadGeneration) return;
@@ -927,9 +935,17 @@ function setHistoryView(view) {
 }
 
 function applyTheme(value) {
-  if (value === "system") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = value;
-  localStorage.setItem("dev-mesh-theme", value);
+  const theme = value === "dark" || value === "light" ? value : "system";
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  nodes.theme.dataset.preference = theme;
+  localStorage.setItem("dev-mesh-theme", theme);
+}
+
+function openLinkedSection(section) {
+  if (section?.tagName !== "DETAILS") return;
+  if (section === nodes["flow-panel"]) state.flowDisclosureTouched = true;
+  section.open = true;
 }
 
 nodes.refresh.addEventListener("click", collect);
@@ -962,16 +978,23 @@ nodes["flow-scroll"].addEventListener("scroll", () => {
 nodes["flow-scrollbar-control"].addEventListener("input", () => {
   nodes["flow-scroll"].scrollLeft = Number(nodes["flow-scrollbar-control"].value);
 });
-nodes.language.addEventListener("click", () => {
-  toggleLanguage();
-  if (state.dashboard) render();
-  if (nodes["root-dialog"].open) rootPicker.render();
-  translatePlaceholders();
-});
+for (const option of nodes.language.querySelectorAll("[data-language]")) {
+  option.addEventListener("click", () => {
+    setLanguage(option.dataset.language);
+    if (state.dashboard) render();
+    else updateTopbarActions();
+    if (nodes["root-dialog"].open) rootPicker.render();
+    translatePlaceholders();
+  });
+}
 nodes.theme.addEventListener("click", () => {
   const current = localStorage.getItem("dev-mesh-theme") || "system";
   applyTheme(current === "system" ? "light" : current === "light" ? "dark" : "system");
+  updateTopbarActions();
 });
+for (const link of document.querySelectorAll(".section-nav a")) {
+  link.addEventListener("click", () => openLinkedSection(document.getElementById(link.hash.slice(1))));
+}
 nodes["add-root"].addEventListener("click", () => rootPicker.open());
 nodes["history-list-view"].addEventListener("click", () => setHistoryView("list"));
 nodes["history-graph-view"].addEventListener("click", () => setHistoryView("graph"));
@@ -1023,6 +1046,8 @@ translatePlaceholders();
 nodes.window.value = String(state.window);
 applyTheme(localStorage.getItem("dev-mesh-theme") || "system");
 applyTranslations();
+updateTopbarActions();
+openLinkedSection(document.getElementById(location.hash.slice(1)));
 loadDashboard();
 setInterval(() => {
   if (!document.hidden && !state.loading && !document.activeElement?.closest("#flow-panel, #insights, #active-details, #archive-panel")

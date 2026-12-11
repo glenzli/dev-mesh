@@ -85,20 +85,24 @@ python3 skills/observe-dev-mesh/scripts/console.py \
   --host 127.0.0.1 --port 8765
 ```
 
-The Console shows current Runs, Claims, contention, handoffs, recovery state, and cross-project
-relations. Active contention presents the participating Runs, declared scopes, and requested
-paths directly. Collaboration history opens by default and includes recorded notifications,
-handoffs, dependencies, contention, and recovery, whether or not a conflict is currently active.
-Cross-project relations retain their latest recorded time and closure state; within-project lanes
-keep participant identities separate by project. Select a project and a window from 6 hours to
-30 days. Node spacing does not measure duration; missing activity is not reconstructed, and truncated
-results are marked. Raw events can be expanded to check evidence. The view reuses existing records
-without adding Agent reporting steps. The Observer does not write to collected workspaces.
+The Console shows when collection last succeeded and lets you filter by project and by an observation
+window from 6 hours to 30 days. Chinese, English, and theme controls are available on narrow screens.
+During contention, the workbench shows the participating Runs, declared scopes, and requested paths.
+Current Runs and Claims remain visible below it.
 
-The example below uses virtual data to show the contention workbench and collaboration flow. It is
-not a production activity capture.
+Collaboration history opens by default and shows recorded notifications, handoffs, dependencies,
+contention, and recovery. Cross-project relations show their latest recorded time and closure state.
+Within-project lanes group participants by project. Use node timestamps to check event order and
+timing. The Console marks truncated results, and you can expand raw events to check the evidence.
 
-![Dev Mesh Console contention workbench](docs/assets/console-contention-workbench.en.png)
+The Observer checks retention once per UTC day and compresses routine events from Runs closed at
+least 30 days ago into lossless archives in the local catalog. Use **History archives** to browse
+by month, look up a full event ID, or preview eligible events. The Observer treats workspaces and
+their source event files as read-only.
+
+The example below uses simulated workspaces to show the contention workbench and collaboration history.
+
+![Dev Mesh Console collaboration workbench](docs/assets/console-contention-workbench.en.png)
 
 On macOS, the repository-owned LaunchAgent can keep the Console running:
 

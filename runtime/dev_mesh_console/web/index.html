@@ -10,98 +10,103 @@
   </head>
   <body>
     <header class="topbar">
-      <div class="brand">
-        <img class="brand-mark" src="/dev-mesh-icon.png" alt="" aria-hidden="true">
-        <div>
-          <h1>Dev Mesh</h1>
-          <p data-i18n="brand.subtitle">协作控制台</p>
+      <div class="topbar-inner">
+        <a class="brand" href="#console-overview">
+          <img class="brand-mark" src="/dev-mesh-icon.png" alt="">
+          <span>Dev Mesh</span>
+        </a>
+        <div class="topbar-actions">
+          <button id="add-root" class="button secondary add-root" type="button" aria-label="关注目录">
+            <span class="add-root-symbol" aria-hidden="true">+</span>
+            <span class="add-root-label" data-i18n="actions.addRoot">关注目录</span>
+          </button>
+          <button id="refresh" class="icon-button action-icon" type="button" aria-label="刷新" title="刷新">
+            <span class="action-symbol" aria-hidden="true">↻</span>
+            <span class="action-spinner" aria-hidden="true"></span>
+          </button>
+          <div id="language" class="language-switch" role="group" aria-label="语言" data-i18n-aria="actions.language">
+            <button type="button" data-language="zh" lang="zh-CN" aria-label="中文" aria-pressed="true">中</button>
+            <button type="button" data-language="en" lang="en" aria-label="English" aria-pressed="false">EN</button>
+          </div>
+          <button id="theme" class="icon-button action-icon" type="button" aria-label="切换主题">
+            <span class="theme-symbol" aria-hidden="true"></span>
+          </button>
         </div>
-      </div>
-      <div class="topbar-actions">
-        <span id="connection-status" class="status-pill is-loading" data-i18n="status.loading">载入中</span>
-        <button id="add-root" class="button secondary" type="button" data-i18n="actions.addRoot">关注目录</button>
-        <button id="refresh" class="icon-button action-icon" type="button" aria-label="刷新" title="刷新">
-          <span class="action-symbol" aria-hidden="true">↻</span>
-          <span class="action-spinner" aria-hidden="true"></span>
-        </button>
-        <button id="repair-discovery" class="icon-button action-icon" type="button" aria-label="检查发现发布" title="检查发现发布">
-          <span class="action-symbol" aria-hidden="true">⌁</span>
-          <span class="action-spinner" aria-hidden="true"></span>
-        </button>
-        <button id="language" class="icon-button action-icon language-icon" type="button" aria-label="切换语言" title="切换语言">文</button>
-        <button id="theme" class="icon-button" type="button" data-i18n-aria="actions.theme" aria-label="切换主题">◐</button>
       </div>
     </header>
 
     <main>
-      <div id="action-feedback" class="action-feedback" role="status" hidden></div>
-      <section class="toolbar" aria-label="Dashboard filters">
-        <div class="filter-group">
-          <label for="workspace" data-i18n="filters.workspace">项目范围</label>
-          <select id="workspace">
-            <option value="" data-i18n="filters.allWorkspaces">全部项目</option>
-          </select>
+      <section id="console-overview" class="overview-header" aria-labelledby="console-title">
+        <div class="overview-title">
+          <h1 id="console-title" data-i18n="brand.subtitle">协作控制台</h1>
+          <div class="overview-status">
+            <span id="connection-status" class="status-pill is-loading" role="status" data-i18n="status.loading">载入中</span>
+            <span class="collection-time">
+              <span data-i18n="overview.lastCollection">上次采集</span>
+              <time id="generated-at">—</time>
+            </span>
+            <button id="repair-discovery" class="icon-button action-icon" type="button" aria-label="检查发现发布">
+              <span class="action-symbol" aria-hidden="true">⌁</span>
+              <span class="action-spinner" aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
-        <div class="filter-group compact">
-          <label for="window" data-i18n="filters.window">观察窗口</label>
-          <select id="window">
-            <option value="6">6h</option>
-            <option value="12">12h</option>
-            <option value="24">24h</option>
-            <option value="48" selected>48h</option>
-            <option value="168">7d</option>
-            <option value="720">30d</option>
-          </select>
-        </div>
-        <div class="toolbar-meta">
-          <span id="generated-at">—</span>
-          <span id="protocol-version">20260823.1</span>
+        <div class="toolbar" role="group" data-i18n-aria="filters.group">
+          <div class="filter-group">
+            <label for="workspace" data-i18n="filters.workspace">项目范围</label>
+            <select id="workspace">
+              <option value="" data-i18n="filters.allWorkspaces">全部项目</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="window" data-i18n="filters.window">观察窗口</label>
+            <select id="window">
+              <option value="6">6h</option>
+              <option value="12">12h</option>
+              <option value="24">24h</option>
+              <option value="48" selected>48h</option>
+              <option value="168">7d</option>
+              <option value="720">30d</option>
+            </select>
+          </div>
         </div>
       </section>
 
-      <nav class="section-nav" aria-label="Console sections">
+      <nav class="section-nav" data-i18n-aria="nav.sections">
         <a href="#activity-panel" data-i18n="nav.current">当前工作</a>
         <a href="#flow-panel" data-i18n="nav.history">协作历程</a>
         <a href="#diagnostics-panel" data-i18n="nav.attention">状态提示</a>
+        <a href="#archive-panel" data-i18n="archive.title">历史归档</a>
       </nav>
 
-      <section id="metrics" class="metric-grid" aria-label="Overview metrics"></section>
+      <div id="action-feedback" class="action-feedback" role="status" hidden></div>
+      <section id="metrics" class="metric-grid" data-i18n-aria="overview.metrics"></section>
 
-      <section id="insights" class="insight-grid" aria-label="Coordination insights"></section>
+      <section id="insights" class="insight-grid" data-i18n-aria="overview.insights"></section>
 
       <section id="work-status-grid" class="dashboard-grid">
-        <article id="projects-panel" class="panel projects-panel">
-          <div class="panel-heading">
-            <div>
-              <span class="eyebrow" data-i18n="sections.projectsEyebrow">项目边界</span>
-              <h2 data-i18n="sections.projects">项目状态</h2>
-            </div>
-            <span id="project-count" class="panel-count">0</span>
-          </div>
-          <div id="projects" class="project-list"></div>
-        </article>
-
         <article id="activity-panel" class="panel activity-panel">
           <div class="panel-heading">
-            <div>
-              <span class="eyebrow" data-i18n="sections.activityEyebrow">当前工作</span>
-              <h2 data-i18n="sections.activity">正在发生</h2>
-            </div>
+            <h2 data-i18n="sections.activity">当前工作</h2>
             <span id="active-count" class="panel-count">0</span>
           </div>
           <div id="active-details" class="active-list"></div>
+        </article>
+
+        <article id="projects-panel" class="panel projects-panel">
+          <div class="panel-heading">
+            <h2 data-i18n="sections.projects">项目状态</h2>
+            <span id="project-count" class="panel-count">0</span>
+          </div>
+          <div id="projects" class="project-list"></div>
         </article>
       </section>
 
       <details id="flow-panel" class="panel flow-panel" open>
         <summary class="panel-heading flow-heading">
-          <div>
-            <span class="eyebrow" data-i18n="sections.flowEyebrow">观察窗口 · 事后回看</span>
-            <h2 data-i18n="sections.flow">协作历程</h2>
-          </div>
+          <h2 data-i18n="sections.flow">协作历程</h2>
           <div id="flow-summary" class="flow-summary"></div>
         </summary>
-        <p class="history-note" data-i18n="flow.historyNote">只展示已记录的协作。节点按时间顺序排列，间距不代表耗时；连线不代表期间持续工作。</p>
         <div class="history-toolbar">
           <div class="view-switch" role="group" data-i18n-aria="history.view">
             <button id="history-list-view" class="button secondary" type="button" aria-pressed="true" data-i18n="history.listView">过程列表</button>
@@ -126,12 +131,10 @@
           <button id="history-more" class="button secondary" type="button" data-i18n="history.more" hidden>显示更多</button>
         </div>
         <div id="graph-view" hidden>
+        <p class="history-note" data-i18n="flow.historyNote">用节点上的时间核对先后和间隔，用当前工作核对权限。</p>
         <section id="project-collaboration-panel" class="project-collaboration-panel" hidden>
           <div class="panel-heading compact-heading">
-            <div>
-              <span class="eyebrow" data-i18n="sections.projectCollaborationEyebrow">跨工作区</span>
-              <h3 data-i18n="sections.projectCollaboration">项目关系</h3>
-            </div>
+            <h3 data-i18n="sections.projectCollaboration">跨项目关系</h3>
             <span id="project-collaboration-count" class="panel-count">0</span>
           </div>
           <div id="project-collaboration" class="project-collaboration"></div>
@@ -150,7 +153,7 @@
         </div>
         <div id="flow-empty" class="empty-state compact-empty" hidden>
           <strong data-i18n="empty.flowTitle">此窗口内没有已记录的协作</strong>
-          <span>可切换项目或扩大观察窗口；未记录的过程不补画。</span>
+          <span data-i18n="flow.emptyHint">切换项目或扩大观察窗口。</span>
         </div>
         <div id="flow-viewport" class="flow-viewport">
           <div class="flow-scrollbar-corner" aria-hidden="true"></div>
@@ -169,10 +172,7 @@
       <section id="lower-grid" class="dashboard-grid lower-grid">
         <article id="diagnostics-panel" class="panel diagnostics-panel">
           <div class="panel-heading">
-            <div>
-              <span class="eyebrow" data-i18n="sections.diagnosticsEyebrow">待确认与恢复</span>
-              <h2 data-i18n="sections.diagnostics">状态提示</h2>
-            </div>
+            <h2 data-i18n="sections.diagnostics">状态提示</h2>
             <span id="diagnostic-count" class="panel-count">0</span>
           </div>
           <div id="diagnostics" class="diagnostic-list"></div>
@@ -180,10 +180,7 @@
 
         <details class="panel events-panel">
           <summary class="panel-heading">
-            <div>
-              <span class="eyebrow" data-i18n="sections.eventsEyebrow">按需审计</span>
-              <h2 data-i18n="sections.events">原始事件</h2>
-            </div>
+            <h2 data-i18n="sections.events">原始事件</h2>
             <span id="event-count" class="panel-count">0</span>
           </summary>
           <p id="events-window-note" class="history-note" hidden></p>
@@ -213,6 +210,10 @@
           <button id="archive-more" class="button secondary" type="button" data-i18n="history.more">显示更多</button>
         </div>
       </details>
+      <footer class="console-footer">
+        <span data-i18n="overview.protocol">协调协议</span>
+        <code id="protocol-version">20260823.1</code>
+      </footer>
     </main>
 
     <dialog id="root-dialog" aria-labelledby="root-dialog-title">
