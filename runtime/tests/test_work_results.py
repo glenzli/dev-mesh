@@ -159,6 +159,13 @@ class WorkResultTest(GitWorkspaceTest):
         )
         self.assertEqual(claim["status"], "pending-baseline")
         baseline = claim["baseline"]
+        event_dir = resolve(self.root).state_root / "events"
+        event_path = next(event_dir.glob(f"*-{claim['created_event_id']}-claim-baseline-required.json"))
+        event_baseline = json.loads(event_path.read_bytes())["baseline"]
+        self.assertEqual(baseline["dirty_paths"], ["app.txt"])
+        self.assertNotIn("dirty_paths", event_baseline)
+        for field in ("actual_path_count", "actual_path_sample", "actual_paths_sha256", "evidence_sha256"):
+            self.assertEqual(event_baseline[field], baseline[field])
         self.assertEqual(baseline["related_result_ids"], ["result-a"])
         context = baseline["validation_context"]
         self.assertEqual(context["input_scope"], "declared_paths_at_baseline")

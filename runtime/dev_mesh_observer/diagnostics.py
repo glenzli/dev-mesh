@@ -138,6 +138,7 @@ def project_diagnostics(
     event_names_by_run: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     last_activity_by_run: dict[tuple[str, str, str], datetime] = {}
     claim_run_keys: set[tuple[str, str, str]] = set()
+    current_claim_keys: set[tuple[str, str, str, str]] = set()
     contention_snapshots: dict[tuple[str, str], dict[str, object]] = {}
 
     for item in snapshots:
@@ -154,6 +155,9 @@ def project_diagnostics(
             if isinstance(owner, str) and isinstance(run_id, str):
                 key = (workspace_id, owner, run_id)
                 claim_run_keys.add(key)
+                scope = record.get("scope")
+                if isinstance(scope, str) and record.get("status") not in TERMINAL_STATUSES["claim"]:
+                    current_claim_keys.add((*key, scope))
                 heartbeat = _parse_time(record.get("heartbeat_at"))
                 if heartbeat is not None:
                     last_activity_by_run[key] = max(last_activity_by_run.get(key, heartbeat), heartbeat)
@@ -171,6 +175,7 @@ def project_diagnostics(
     terminal_events_by_id: dict[str, dict[tuple[str, str], Counter[str]]] = {
         kind: defaultdict(Counter) for kind in TERMINAL_EVENTS
     }
+    completion_result_ids: dict[tuple[str, str], str] = {}
     open_events_by_id: dict[tuple[str, str, str], dict[str, object]] = {}
     for item in events:
         record = item["record"]
@@ -190,6 +195,11 @@ def project_diagnostics(
                         (str(item["workspace_id"]), object_id)
                     ][str(item["event"])] += 1
         event_name = str(item["event"])
+        if event_name == "claim-completed":
+            scope = record.get("scope")
+            result_id = record.get("result_id")
+            if isinstance(scope, str) and isinstance(result_id, str):
+                completion_result_ids[(str(item["workspace_id"]), scope)] = result_id
         for kind, names in OPEN_EVENTS.items():
             if event_name not in names:
                 continue
@@ -280,9 +290,24 @@ def project_diagnostics(
                         for participant in contention["record"].get("participants", [])
                     )
                 ):
-                    diagnostics.append(
-                        _issue(item, "claim.pending-after-wait", severity="info")
-                    )
+                    decision = contention["record"]
+                    original_claim_owners = {
+                        str(participant["owner"])
+                        for participant in decision["participants"]
+                        if isinstance(participant, dict)
+                        and participant.get("scope") != record.get("scope")
+                        and (
+                            workspace_id, str(participant.get("owner")),
+                            str(participant.get("run_id")), str(participant.get("scope")),
+                        ) in current_claim_keys
+                    }
+                    diagnostics.append({
+                        **_issue(item, "claim.pending-after-wait", severity="info"),
+                        "owner": record["owner"],
+                        "run_id": record["run_id"],
+                        "at": decision.get("completed_at"),
+                        "original_claim_owners": sorted(original_claim_owners),
+                    })
             heartbeat = _parse_time(record.get("heartbeat_at"))
             if heartbeat is not None:
                 heartbeat_age = (now_time - heartbeat).total_seconds()
@@ -369,14 +394,19 @@ def project_diagnostics(
         for (workspace_id, object_id), event_counts in identities.items():
             snapshot_identity = (workspace_id, kind, object_id)
             if snapshot_identity not in snapshot_identity_counts:
-                diagnostics.append(
-                    {
-                        "code": f"{kind}.terminal-event-without-snapshot",
-                        "severity": "warning",
-                        "workspace_id": workspace_id,
-                        "object_id": object_id,
-                    }
-                )
+                missing = {
+                    "code": f"{kind}.terminal-event-without-snapshot",
+                    "severity": "warning",
+                    "workspace_id": workspace_id,
+                    "object_id": object_id,
+                }
+                if kind == "work-result":
+                    missing["result_id"] = object_id
+                elif kind == "claim" and sum(event_counts.values()) == 1:
+                    result_id = completion_result_ids.get((workspace_id, object_id))
+                    if result_id is not None:
+                        missing["result_id"] = result_id
+                diagnostics.append(missing)
             terminal_count = sum(event_counts.values())
             terminal_snapshot_count = terminal_snapshot_counts[snapshot_identity]
             if terminal_count <= terminal_snapshot_count:
@@ -470,6 +500,8 @@ def project_diagnostics(
                 "severity": "critical",
                 "workspace_id": issue["workspace_id"],
                 "object_id": issue["workspace_id"],
+                "issue_counts": issue.get("issue_counts", {}),
+                "source_issue": issue.get("issue_code"),
             }
         )
         diagnostics.append(issue_record)
@@ -498,6 +530,7 @@ def project_diagnostics(
     diagnostics.sort(
         key=lambda item: (
             severity_rank.get(str(item["severity"]), 3),
+            item["code"] not in {"observer.collection-incomplete", "observer.workspace-not-observed"},
             str(item["workspace_id"]),
             str(item["code"]),
             str(item["object_id"]),

@@ -68,6 +68,26 @@ Never infer authority from events or reconstruct deleted snapshots. Materialized
 authorization source; the Observer only reports gaps. Do not point the catalog inside an observed
 workspace.
 
+## History retention
+
+Collection checks retention once per UTC day for each successfully observed workspace. Routine
+events from Runs closed at least 30 days ago become compact rows with lossless monthly batches in
+the Observer catalog. Active references keep related hot details. Recovery, publication, and
+interaction evidence requiring acknowledgement stay available for direct review.
+
+Open **History archives** in the Console to browse by month, inspect full records, or preview the
+currently eligible event count and bytes. The same read operations are available in the Observer CLI:
+
+```bash
+python3 <skill>/scripts/observer.py --db /absolute/path/observer.sqlite3 archive-preview
+python3 <skill>/scripts/observer.py --db /absolute/path/observer.sqlite3 archives --month YYYY-MM
+python3 <skill>/scripts/observer.py --db /absolute/path/observer.sqlite3 event \
+  --workspace WORKSPACE_ID --event-id EVENT_ID
+```
+
+Archives and their summaries are committed in one catalog transaction. Source event files and their
+integrity checks remain the audit basis. Archive months use UTC event timestamps.
+
 ## Boundaries
 
 - This skill is read-only with respect to source workspaces.

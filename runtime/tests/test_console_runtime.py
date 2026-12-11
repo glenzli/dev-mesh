@@ -7,12 +7,13 @@ import subprocess
 import threading
 from http.client import HTTPConnection
 from pathlib import Path
+from unittest.mock import patch
 
 from dev_mesh_console.registry import RootRegistry
 from dev_mesh_console.server import ConsoleServer, require_loopback_host
 from dev_mesh_console.state import ConsoleState
 from dev_mesh_coord.control_plane import initialize, resolve
-from dev_mesh_coord.lifecycle import join_run
+from dev_mesh_coord.lifecycle import join_run, leave_run
 
 from helpers import GitWorkspaceTest
 
@@ -455,6 +456,12 @@ class ConsoleRuntimeTest(GitWorkspaceTest):
 
     def test_loopback_http_serves_dashboard_and_rejects_foreign_host(self) -> None:
         initialize(self.root)
+        old = "2001-01-01T00:00:00.000000Z"
+        with patch("dev_mesh_coord.lifecycle.now", return_value=old), patch(
+            "dev_mesh_coord.events.now", return_value=old,
+        ):
+            closed = join_run(self.root, run_id="archived-run", owner="agent-a", task="original detail")
+            leave_run(self.root, run_id="archived-run", owner="agent-a", outcome="completed", summary="done")
         registry = RootRegistry(Path(self.temporary.name) / "roots.json", [self.root])
         state = ConsoleState(
             database=Path(self.temporary.name) / "observer.sqlite3",
@@ -480,6 +487,22 @@ class ConsoleRuntimeTest(GitWorkspaceTest):
             self.assertEqual(dashboard["kind"], "dev-mesh.console.dashboard")
             self.assertEqual(len(dashboard["projects"]), 1)
             self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy"))
+            workspace = dashboard["projects"][0]["workspace_id"]
+            for path, expected_key, expected_value in (
+                ("/api/archive/preview", "event_count", 0),
+                (f"/api/archive?workspace={workspace}&month=2001-01", "next_offset", None),
+            ):
+                connection.request("GET", path)
+                response = connection.getresponse()
+                value = json.loads(response.read())
+                self.assertEqual(response.status, 200)
+                self.assertEqual(value[expected_key], expected_value)
+            connection.request("GET", f"/api/event?id={closed['joined_event_id']}")
+            response = connection.getresponse()
+            detail = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+            self.assertEqual(detail["archive_month"], "2001-01")
+            self.assertEqual(detail["record"]["task"], "original detail")
             connection.close()
 
             rejected = HTTPConnection("127.0.0.1", port, timeout=5)

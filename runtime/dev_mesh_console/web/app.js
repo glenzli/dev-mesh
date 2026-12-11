@@ -2,6 +2,7 @@ import { applyTranslations, diagnosticLabel, eventLabel, language, t, toggleLang
 import { dashboardPresentation } from "/dashboard_presentation.js";
 import {createRootPicker} from "/root_picker.js";
 import {activeWorkGroups, createActivityHistory} from "/activity_history.js";
+import {createArchiveHistory, eventRecordLink} from "/archive_history.js";
 import { renderFlow } from "/graph.js";
 import {
   projectHasSignal,
@@ -153,6 +154,10 @@ function diagnosticDisposition(item) {
   return "audit";
 }
 
+function dashboardDiagnostics() {
+  return state.dashboard.diagnostics ?? state.dashboard.operational.diagnostics ?? [];
+}
+
 function partitionDiagnostics(values) {
   return values.reduce((groups, item) => {
     groups[diagnosticDisposition(item)].push(item);
@@ -184,9 +189,7 @@ function updateTopbarActions() {
 
 function renderMetrics(presentation) {
   const dashboard = state.dashboard;
-  const operational = dashboard.operational;
-  const diagnostics = operational.diagnostics ?? [];
-  const grouped = partitionDiagnostics(diagnostics);
+  const grouped = partitionDiagnostics(dashboardDiagnostics());
   const hasCritical = grouped.action.some((item) => item.severity === "critical") || dashboard.collector.last_error;
   const diagnosticTone = hasCritical ? "danger" : grouped.action.length ? "attention" : "neutral";
   const values = [
@@ -262,7 +265,7 @@ function renderQuietSummary(presentation) {
 
 function renderContentionWorkbench(presentation) {
   const operational = state.dashboard.operational;
-  const pendingWait = !presentation.attention && (operational.diagnostics ?? []).some((item) =>
+  const pendingWait = !presentation.attention && dashboardDiagnostics().some((item) =>
     item.code === "claim.pending-after-wait" && (!state.workspace || item.workspace_id === state.workspace));
   const phase = presentation.attention ? "Active" : pendingWait ? "Pending" : "Recent";
   const workbench = div(`contention-workbench ${presentation.attention ? "is-active" : "is-recent"}`);
@@ -364,7 +367,7 @@ function renderContentionWorkbench(presentation) {
 }
 
 function renderInsights(presentation) {
-  if (presentation.showWorkbench || (state.dashboard.operational.diagnostics ?? []).some(item => item.code === "claim.pending-after-wait")) {
+  if (presentation.showWorkbench || dashboardDiagnostics().some(item => item.code === "claim.pending-after-wait")) {
     renderContentionWorkbench(presentation);
     return;
   }
@@ -508,7 +511,7 @@ function renderProjects(presentation) {
     root.textContent = project.root;
     identity.append(title, root);
     const facts = div("project-facts");
-    const projectDiagnostics = state.dashboard.operational.diagnostics.filter(
+    const projectDiagnostics = dashboardDiagnostics().filter(
       (item) => item.workspace_id === project.workspace_id,
     );
     const issueTone = projectDiagnostics.some((item) => item.severity === "critical")
@@ -588,7 +591,7 @@ function renderActive() {
 }
 
 function renderDiagnostics() {
-  const values = state.dashboard.operational.diagnostics;
+  const values = dashboardDiagnostics();
   const groups = partitionDiagnostics(values);
   nodes["diagnostic-count"].textContent = formatNumber(groups.action.length);
   nodes["diagnostic-count"].title = t("diagnostic.summary", {
@@ -616,16 +619,28 @@ function renderDiagnostics() {
     const code = document.createElement("strong");
     code.textContent = diagnosticLabel(item.code);
     const meta = document.createElement("span");
-    meta.textContent = pending
-      ? [
-          names.get(item.workspace_id),
-          item.code === "claim.pending-after-wait" ? short(item.object_id) : "",
-          item.source_owner && item.target_owner ? `${short(item.source_owner)} → ${short(item.target_owner)}` : "",
-          item.at ? `${t("diagnostic.waitingFor")} ${formatCompactAge(item.at)}` : "",
-          item.topic,
-        ].filter(Boolean).join(" · ")
-      : [names.get(item.workspace_id), short(item.object_id)].filter(Boolean).join(" · ");
-    meta.title = [item.code, item.object_id].filter(Boolean).join(" · ");
+    const workspace = names.get(item.workspace_id);
+    const fields = [workspace, short(item.object_id)];
+    if (item.code === "observer.collection-incomplete") {
+      const reasons = Object.entries(item.issue_counts ?? {}).map(([reason, count]) =>
+        t(`diagnostic.collection.${reason}`, {count: formatNumber(count)}));
+      fields.splice(1, 1, ...reasons);
+    } else if (item.code === "claim.pending-after-wait") {
+      const originalClaims = item.original_claim_owners ?? [];
+      fields.push(originalClaims.length
+        ? t("diagnostic.wait.originalClaims", {owners: originalClaims.map(owner => short(owner)).join(", ")})
+        : t("diagnostic.wait.review", {owner: short(item.owner || item.object_id)}));
+      if (item.at) fields.push(`${t("diagnostic.waitingFor")} ${formatCompactAge(item.at)}`);
+    } else if (pending) {
+      fields.splice(1, 1,
+        item.source_owner && item.target_owner ? `${short(item.source_owner)} → ${short(item.target_owner)}` : "",
+        item.at ? `${t("diagnostic.waitingFor")} ${formatCompactAge(item.at)}` : "",
+        item.topic,
+      );
+    }
+    meta.textContent = fields.filter(Boolean).join(" · ");
+    meta.title = [item.code, item.source_issue, ...(item.object_ids ?? [item.object_id])]
+      .filter(Boolean).join(" · ");
     identity.append(code, meta);
     row.append(badge, identity);
     if (reviewableRunDiagnostics.has(item.code)) {
@@ -712,8 +727,7 @@ function renderEvents() {
     const row = div("event-row");
     const dot = div(`event-dot effect-${event.authority_effect}`);
     const identity = div("event-identity");
-    const title = document.createElement("strong");
-    title.textContent = eventLabel(event.event);
+    const title = eventRecordLink(event, {t, eventLabel});
     const meta = document.createElement("span");
     meta.textContent = [names.get(event.workspace_id), short(event.owner), short(event.scope)].filter(Boolean).join(" · ");
     identity.append(title, meta);
@@ -811,10 +825,10 @@ function render() {
   renderGraph(presentation);
   renderDiagnostics();
   renderEvents();
+  archiveHistory.update(state.workspace, projectNames());
   nodes["generated-at"].textContent = formatTime(state.dashboard.generated_at);
   nodes["protocol-version"].textContent = state.dashboard.protocol_version;
-  const diagnostics = state.dashboard.operational.diagnostics ?? [];
-  const groups = partitionDiagnostics(diagnostics);
+  const groups = partitionDiagnostics(dashboardDiagnostics());
   const needsAttention = groups.action.length > 0 || state.dashboard.collector.last_error;
   const pending = groups.pending.length > 0 && !needsAttention;
   updateStatus(
@@ -901,6 +915,7 @@ async function repairDiscovery() {
 
 const rootPicker = createRootPicker({request, onSaved: loadDashboard, notify});
 const activityHistory = createActivityHistory({t, eventLabel, formatTime});
+const archiveHistory = createArchiveHistory({request, t, eventLabel, formatTime, formatNumber});
 
 function setHistoryView(view) {
   state.historyView = view;
@@ -1010,6 +1025,6 @@ applyTheme(localStorage.getItem("dev-mesh-theme") || "system");
 applyTranslations();
 loadDashboard();
 setInterval(() => {
-  if (!document.hidden && !state.loading && !document.activeElement?.closest("#flow-panel, #insights, #active-details")
+  if (!document.hidden && !state.loading && !document.activeElement?.closest("#flow-panel, #insights, #active-details, #archive-panel")
       && !nodes["root-dialog"].open && !nodes["run-close-dialog"].open) loadDashboard();
 }, 15000);

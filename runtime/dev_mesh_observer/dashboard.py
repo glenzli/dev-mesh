@@ -42,6 +42,8 @@ DETAIL_FIELDS = (
     "target_run_id",
     "message_id",
     "interaction_kind",
+    "requires_ack",
+    "topic",
     "disposition",
     "blocker_kind",
     "work_state_id",
@@ -402,6 +404,35 @@ def _active_snapshot(record: dict[str, object], kind: str, lifecycle: str) -> bo
     )
 
 
+def _group_completion_diagnostics(
+    diagnostics: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    display: list[dict[str, object]] = []
+    completions: dict[tuple[str, str], dict[str, object]] = {}
+    for item in diagnostics:
+        result_id = item.get("result_id")
+        if not isinstance(result_id, str) or item["code"] not in {
+            "claim.terminal-event-without-snapshot", "work-result.terminal-event-without-snapshot",
+        }:
+            display.append(item)
+            continue
+        key = (str(item["workspace_id"]), result_id)
+        previous = completions.get(key)
+        if previous is None:
+            previous = dict(item)
+            completions[key] = previous
+            display.append(previous)
+        elif previous["code"] != item["code"] and "object_ids" not in previous:
+            previous.update({
+                "code": "completion.terminal-snapshots-missing",
+                "object_ids": [previous["object_id"], item["object_id"]],
+                "object_id": result_id,
+            })
+        else:
+            display.append(item)
+    return display
+
+
 def build_dashboard(
     connection: sqlite3.Connection,
     *,
@@ -720,8 +751,9 @@ def build_dashboard(
         workspace=workspace,
         stale_after_seconds=stale_after_seconds,
     )
+    diagnostics = _group_completion_diagnostics(operational["diagnostics"])
     diagnostics_by_workspace: Counter[str] = Counter()
-    for item in operational["diagnostics"]:
+    for item in diagnostics:
         if isinstance(item, dict) and isinstance(item.get("workspace_id"), str):
             diagnostics_by_workspace[str(item["workspace_id"])] += 1
 
@@ -785,6 +817,7 @@ def build_dashboard(
             "events_truncated": len(event_rows) == event_limit,
         },
         "operational": operational,
+        "diagnostics": diagnostics,
         "projects": projects,
         "project_collaboration": project_collaboration,
         "coordination": coordination,

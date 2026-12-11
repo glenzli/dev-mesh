@@ -39,6 +39,13 @@ def _claim_path(plane: ControlPlane, scope: str) -> Path:
     return plane.state_root / "claims" / f"{scope}.json"
 
 
+def _baseline_for_event(baseline: dict[str, object] | None) -> dict[str, object] | None:
+    if baseline is None:
+        return None
+    # The Claim carries the full list for review. The event uses its count, digest and sample.
+    return {field: value for field, value in baseline.items() if field != "dirty_paths"}
+
+
 def _reference_projection(items: list[dict[str, object]]) -> dict[str, object]:
     encoded = json.dumps(items, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
         "utf-8"
@@ -383,7 +390,7 @@ def create_claim(
                 "conflicts": conflicts,
                 "base_revision": base_revision,
                 "canonical_branch": canonical_branch,
-                "baseline": baseline,
+                "baseline": _baseline_for_event(baseline),
             },
         )
         record = materialized(
@@ -514,7 +521,7 @@ def activate_pending_claim(
                 "paths": record.get("paths", []),
                 "base_revision": record["base_revision"],
                 "canonical_branch": record["canonical_branch"],
-                "baseline": baseline,
+                "baseline": _baseline_for_event(baseline),
                 "projection_mode": projection_mode,
                 "status": next_status,
             },

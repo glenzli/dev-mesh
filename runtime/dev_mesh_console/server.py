@@ -10,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from dev_mesh_observer.retention import ArchiveError
+
 from .state import ConsoleState
 from .directories import browse_directories
 
@@ -127,6 +129,40 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         if target.path == "/api/roots":
             self._json({"roots": [str(item) for item in self.server.state.registry.roots()]})
+            return
+        archive_queries = {
+            "/api/archive": {"workspace", "month", "offset"},
+            "/api/archive/preview": {"workspace"},
+            "/api/event": {"workspace", "id"},
+        }
+        if target.path in archive_queries:
+            try:
+                query = parse_qs(target.query, keep_blank_values=False)
+                if set(query) - archive_queries[target.path] or any(len(items) != 1 for items in query.values()):
+                    raise ValueError("unsupported archive query")
+                workspace = query.get("workspace", [None])[0]
+                if target.path == "/api/archive":
+                    value = self.server.state.archives(
+                        workspace=workspace, month=query.get("month", [None])[0],
+                        offset=int(query.get("offset", ["0"])[0]),
+                    )
+                elif target.path == "/api/archive/preview":
+                    value = self.server.state.archive_preview(workspace=workspace)
+                else:
+                    event_id = query.get("id", [None])[0]
+                    if not event_id:
+                        raise ValueError("event ID is required")
+                    value = self.server.state.event_detail(workspace=workspace, event_id=event_id)
+            except LookupError as error:
+                self._error(HTTPStatus.NOT_FOUND, "event_not_found", str(error))
+                return
+            except ArchiveError as error:
+                self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "archive_unreadable", str(error))
+                return
+            except (ValueError, OSError) as error:
+                self._error(HTTPStatus.BAD_REQUEST, "invalid_query", str(error))
+                return
+            self._json(value)
             return
         if target.path == "/api/directories":
             try:

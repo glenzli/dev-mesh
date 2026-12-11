@@ -24,6 +24,25 @@ MAX_SNAPSHOT_BYTES = 512 * 1024
 # Older completed direct commits retained three full path arrays.  Bound the
 # legacy archive reader separately; new archives keep only path projections.
 MAX_LEGACY_DIRECT_COMMIT_ARCHIVE_BYTES = 8 * 1024 * 1024
+# Completed Claims may embed the full Work Result and its expanded path lists.
+MAX_HISTORICAL_SNAPSHOT_BYTES = 16 * 1024 * 1024
+COMPACT_SNAPSHOT_KINDS = {("claim", "archive"), ("work-result", "current")}
+
+
+class SnapshotTooLarge(ProtocolError):
+    def __init__(self, path: Path, limit: int) -> None:
+        super().__init__("marker_invalid", f"snapshot exceeds the {limit}-byte Observer limit: {path}")
+
+
+COMPACT_SNAPSHOT_FIELDS = (
+    "schema", "protocol", "protocol_version", "status",
+    "scope", "owner", "run_id", "result_id", "created_event_id",
+    "created_at", "heartbeat_at", "completed_at", "released_at",
+    "projection_mode", "canonical_branch", "base_revision", "completion_revision",
+    "declared_content_sha256", "actual_path_count", "actual_paths_sha256",
+    "workspace_file_count", "workspace_missing_path_count", "workspace_total_bytes",
+    "workspace_bytes_sha256",
+)
 
 SNAPSHOT_STATUSES = {
     ("run", "current"): {"active", "closed"},
@@ -245,37 +264,41 @@ def event_record(
     return record
 
 
-def snapshot_record(
+def snapshot_source(
     path: Path,
     state_root: Path,
+    kind: str,
+    lifecycle: str,
+) -> bytes:
+    ensure_safe_target(state_root, path, may_not_exist=False)
+    limit = MAX_SNAPSHOT_BYTES
+    if (kind, lifecycle) in COMPACT_SNAPSHOT_KINDS:
+        limit = MAX_HISTORICAL_SNAPSHOT_BYTES
+    elif (kind, lifecycle) == ("direct-commit", "archive"):
+        limit = MAX_LEGACY_DIRECT_COMMIT_ARCHIVE_BYTES
+    try:
+        if path.stat().st_size > limit:
+            raise SnapshotTooLarge(path, limit)
+        with path.open("rb") as stream:
+            encoded = stream.read(limit + 1)
+    except OSError as error:
+        raise ProtocolError("marker_invalid", f"cannot read snapshot {path}: {error}") from error
+    if len(encoded) > limit:
+        raise SnapshotTooLarge(path, limit)
+    return encoded
+
+
+def snapshot_record(
+    path: Path,
+    encoded: bytes,
     kind: str,
     lifecycle: str,
     *,
     protocol_version: str = PROTOCOL_VERSION,
 ) -> dict[str, object]:
-    ensure_safe_target(state_root, path, may_not_exist=False)
-    limit = (
-        MAX_LEGACY_DIRECT_COMMIT_ARCHIVE_BYTES
-        if (kind, lifecycle) == ("direct-commit", "archive")
-        else MAX_SNAPSHOT_BYTES
-    )
-    try:
-        if path.stat().st_size > limit:
-            raise ProtocolError(
-                "marker_invalid",
-                f"snapshot exceeds the {limit}-byte Observer limit: {path}",
-            )
-        encoded = path.read_bytes()
-    except OSError as error:
-        raise ProtocolError("marker_invalid", f"cannot read snapshot {path}: {error}") from error
-    if len(encoded) > limit:
-        raise ProtocolError(
-            "marker_invalid",
-            f"snapshot exceeds the {limit}-byte Observer limit: {path}",
-        )
     try:
         value = json.loads(encoded.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (ValueError, RecursionError) as error:
         raise ProtocolError("marker_invalid", f"cannot decode snapshot {path}: {error}") from error
     if not isinstance(value, dict):
         raise ProtocolError("marker_invalid", f"snapshot must be an object: {path}")
@@ -284,14 +307,16 @@ def snapshot_record(
         record.get("schema") != 1
         or record.get("protocol") != PROTOCOL
         or record.get("protocol_version") != protocol_version
+        or not isinstance(record.get("status"), str)
         or record.get("status") not in SNAPSHOT_STATUSES[(kind, lifecycle)]
     ):
         raise ProtocolError("marker_invalid", f"unsupported {kind} snapshot envelope: {path}")
-    if len(encoded) > MAX_SNAPSHOT_BYTES and record.get("status") != "completed":
-        raise ProtocolError(
-            "marker_invalid",
-            f"snapshot exceeds the {MAX_SNAPSHOT_BYTES}-byte Observer limit: {path}",
-        )
+    if (
+        (kind, lifecycle) == ("direct-commit", "archive")
+        and len(encoded) > MAX_SNAPSHOT_BYTES
+        and record.get("status") != "completed"
+    ):
+        raise SnapshotTooLarge(path, MAX_SNAPSHOT_BYTES)
     for field in SNAPSHOT_REQUIRED_FIELDS[kind]:
         if not isinstance(record.get(field), str) or not str(record[field]):
             raise ProtocolError("marker_invalid", f"{kind} snapshot lacks required {field}: {path}")
@@ -324,7 +349,7 @@ def snapshot_record(
             raise ProtocolError("marker_invalid", f"paused Claim metadata is invalid: {path}")
     if kind in {"claim", "work-result"}:
         projection_mode = record.get("projection_mode", "git-tree")
-        if projection_mode not in CLAIM_PROJECTION_MODES:
+        if not isinstance(projection_mode, str) or projection_mode not in CLAIM_PROJECTION_MODES:
             raise ProtocolError(
                 "marker_invalid", f"{kind} snapshot projection mode is invalid: {path}"
             )

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from dev_mesh_coord.errors import error_json
 
+from . import retention
 from .catalog import Catalog
 
 
@@ -22,6 +23,15 @@ def parser() -> argparse.ArgumentParser:
     report = commands.add_parser("report")
     report.add_argument("--workspace")
     report.add_argument("--stale-after-seconds", type=int, default=1800)
+    preview = commands.add_parser("archive-preview", help="show which hot events are eligible for archive")
+    preview.add_argument("--workspace")
+    archives = commands.add_parser("archives", help="list archive months or page through a month")
+    archives.add_argument("--workspace")
+    archives.add_argument("--month")
+    archives.add_argument("--offset", type=int, default=0)
+    event = commands.add_parser("event", help="retrieve exact catalog event details")
+    event.add_argument("--workspace")
+    event.add_argument("--event-id", required=True)
     return result
 
 
@@ -33,10 +43,24 @@ def main(argv: list[str] | None = None) -> int:
                 value = catalog.collect_roots(
                     [Path(item) for item in arguments.root], max_depth=arguments.max_depth
                 )
-            else:
+            elif arguments.command == "report":
                 value = catalog.report(
                     workspace=arguments.workspace,
                     stale_after_seconds=arguments.stale_after_seconds,
+                )
+            elif arguments.command == "archive-preview":
+                value = retention.preview(catalog.connection, workspace=arguments.workspace)
+            elif arguments.command == "archives":
+                if arguments.month is None:
+                    value = {"months": retention.months(catalog.connection, workspace=arguments.workspace)}
+                else:
+                    value = retention.archive_page(
+                        catalog.connection, workspace=arguments.workspace,
+                        month=arguments.month, offset=arguments.offset,
+                    )
+            else:
+                value = retention.event_detail(
+                    catalog.connection, workspace=arguments.workspace, event_id=arguments.event_id,
                 )
         print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
         return 0

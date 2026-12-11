@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dev_mesh_coord.storage import now
+from dev_mesh_observer import retention
 from dev_mesh_observer.catalog import Catalog
 from dev_mesh_observer.dashboard import build_dashboard
 from dev_mesh_observer.facility_status import build_facility_summary
@@ -130,6 +131,20 @@ class ConsoleState:
             )
         value["collector"] = self.status()
         return value
+
+    def archives(self, *, workspace: str | None, month: str | None, offset: int) -> dict[str, object]:
+        with Catalog(self.database) as catalog:
+            if month is None:
+                return {"months": retention.months(catalog.connection, workspace=workspace)}
+            return retention.archive_page(catalog.connection, workspace=workspace, month=month, offset=offset)
+
+    def archive_preview(self, *, workspace: str | None) -> dict[str, object]:
+        with Catalog(self.database) as catalog:
+            return retention.preview(catalog.connection, workspace=workspace)
+
+    def event_detail(self, *, workspace: str | None, event_id: str) -> dict[str, object]:
+        with Catalog(self.database) as catalog:
+            return retention.event_detail(catalog.connection, workspace=workspace, event_id=event_id)
 
     def preview_run_close(self, *, workspace_id: str, run_id: str) -> dict[str, object]:
         return self.recovery.preview_run_close(workspace_id=workspace_id, run_id=run_id)

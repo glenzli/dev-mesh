@@ -328,7 +328,10 @@ def build_report(
         and (workspace_id_value, owner, run_id) not in collaborative_run_keys
     ]
     collection_errors = [
-        item
+        {
+            **item,
+            "issue_counts": json.loads(item.get("collection_issue_counts") or "{}"),
+        }
         for item in workspaces
         if item.get("last_error")
         and item.get("issue_code") != "protocol_migration_required"

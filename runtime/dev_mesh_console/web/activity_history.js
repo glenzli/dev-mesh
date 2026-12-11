@@ -20,12 +20,24 @@ export function collaborationHistory(events = [], workspace = "") {
   for (const event of [...events].sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.event_id).localeCompare(String(b.event_id)))) {
     if (workspace && workspace !== event.workspace_id) continue;
     const d = event.details ?? {};
+    const notice = event.event === "message-sent" && d.interaction_kind === "notice" && d.requires_ack === false;
+    const noticeRoute = [
+      d.source_owner || event.owner, d.source_run_id || event.run_id,
+      d.target_owner, d.target_run_id, d.topic,
+    ];
+    const combineNotices = notice && d.message_id && !d.cross_project_phase
+      && noticeRoute.every(value => typeof value === "string" && value.length > 0);
     const identity = event.contention_id || d.contention_id ? ["contention", event.contention_id || d.contention_id]
       : event.handoff_id || d.handoff_id ? ["handoff", event.handoff_id || d.handoff_id]
+      : combineNotices ? ["message", ...noticeRoute]
       : d.message_id ? ["message", d.message_id]
       : ["event", event.event_id];
     const key = JSON.stringify([event.workspace_id, ...identity]);
-    const group = groups.get(key) ?? {key, kind: identity[0], id: identity[1], workspaceId: event.workspace_id, steps: [], participants: []};
+    const group = groups.get(key) ?? {
+      key, kind: identity[0], id: combineNotices ? d.message_id : identity[1],
+      workspaceId: event.workspace_id, notice, topic: notice ? d.topic : null,
+      steps: [], participants: [],
+    };
     if (group.steps.some(step => step.event_id === event.event_id)) continue;
     group.steps.push(event);
     const participants = d.contention_participants ?? [
@@ -66,10 +78,13 @@ export function createActivityHistory({t, eventLabel, formatTime}) {
     const query = search.value.toLocaleLowerCase();
     const groups = collaborationHistory(dashboard.coordination?.events, workspace).filter(group => {
       if (filter.value && group.kind !== filter.value) return false;
-      const searchable = [group.id, names.get(group.workspaceId), ...group.participants.flatMap(p => [p.owner, p.run_id, p.scope]),
-        ...group.steps.flatMap(step => [eventLabel(step.event), step.details?.reason_code])].filter(Boolean).join(" ").toLocaleLowerCase();
+      const searchable = [group.id, group.topic, names.get(group.workspaceId),
+        ...group.participants.flatMap(p => [p.owner, p.run_id, p.scope]),
+        ...group.steps.flatMap(step => [eventLabel(step.event), step.details?.reason_code, step.details?.message_id]),
+      ].filter(Boolean).join(" ").toLocaleLowerCase();
       return !query || searchable.includes(query);
     });
+    if (!query && !filter.value) groups.sort((a, b) => Number(a.notice) - Number(b.notice));
     count.textContent = t("history.count", {shown: Math.min(shown, groups.length), total: groups.length});
     more.hidden = shown >= groups.length;
     list.replaceChildren(...groups.slice(0, shown).map(group => {
@@ -79,7 +94,11 @@ export function createActivityHistory({t, eventLabel, formatTime}) {
       const summary = make("summary", "history-card-heading");
       const identity = make("div", "history-identity");
       const actors = [...new Set(group.participants.map(p => p.owner))].join(" ↔ ");
-      identity.append(make("strong", "", actors || group.id), make("span", "", `${names.get(group.workspaceId) || ""} · ${eventLabel(group.latest.event)} · ${t("history.steps", {count: group.steps.length})}`));
+      const context = [
+        names.get(group.workspaceId), eventLabel(group.latest.event), group.topic,
+        t("history.steps", {count: group.steps.length}),
+      ].filter(Boolean).join(" · ");
+      identity.append(make("strong", "", actors || group.id), make("span", "", context));
       const time = make("time", "", formatTime(group.updatedAt));
       time.dateTime = group.updatedAt;
       summary.append(identity, time);
@@ -98,7 +117,8 @@ export function createActivityHistory({t, eventLabel, formatTime}) {
         const decision = localized("history.decision", d.decision);
         const reason = localized("history.reason", d.reason_code);
         const response = typeof d.accepted === "boolean" ? t(d.accepted ? "history.accepted" : "history.rejected") : "";
-        item.append(line, make("span", "", [event.owner, event.scope, decision, response, reason].filter(Boolean).join(" · ")));
+        const messageId = group.notice && group.steps.length > 1 ? d.message_id : "";
+        item.append(line, make("span", "", [event.owner, event.scope, decision, response, reason, messageId].filter(Boolean).join(" · ")));
         steps.append(item);
       });
       card.append(steps);

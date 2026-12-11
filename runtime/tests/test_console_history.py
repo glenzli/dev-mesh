@@ -30,6 +30,18 @@ assert.equal(groups[0].kind, 'message');
 assert.equal(groups[0].participants[1].run_id, undefined);
 assert.equal(collaborationHistory([other, opened], 'one').length, 1);
 assert.equal(collaborationHistory([opened])[0].latest.event, 'contention-opened');
+const notice = (id, extra = {}) => ({...message, event_id: id, details: {
+  ...message.details, message_id: id, target_run_id: 'target', topic: 'validation',
+  interaction_kind: 'notice', requires_ack: false, ...extra,
+}});
+const notices = collaborationHistory([
+  notice('notice-1'), notice('notice-2'), notice('another-run', {target_run_id: 'other'}),
+  notice('another-topic', {topic: 'decision'}), notice('needs-ack', {requires_ack: true}),
+]);
+assert.equal(notices.length, 4);
+assert.deepEqual(notices.find(group => group.steps.length === 2).steps.map(event => event.event_id),
+  ['notice-1', 'notice-2']);
+assert.equal(notices.find(group => group.id === 'needs-ack').notice, false);
 const active = activeWorkGroups([
  {kind: 'run', workspace_id: 'one', owner: 'owner', run_id: 'run'},
  {kind: 'claim', workspace_id: 'one', owner: 'owner', run_id: 'run', object_id: 'scope', status: 'active'},

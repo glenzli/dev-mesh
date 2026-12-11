@@ -24,6 +24,7 @@ from dev_mesh_coord.lifecycle import (
     release_claim,
 )
 from dev_mesh_observer.catalog import Catalog, workspace_id
+from dev_mesh_observer.dashboard import build_dashboard
 from dev_mesh_observer.reports import ACTIVE_STATUSES
 from dev_mesh_observer.source_validation import (
     MAX_LEGACY_DIRECT_COMMIT_ARCHIVE_BYTES,
@@ -68,6 +69,74 @@ class ObserverIntegrityTest(GitWorkspaceTest):
         self.assertEqual(collected["invalid_count"], 0)
         self.assertGreater(collected["snapshots"], 0)
 
+    def test_large_terminal_records_are_compact_cached_and_revalidated(self) -> None:
+        initialize(self.root)
+        join_run(self.root, run_id="run-a", owner="agent-a", task="edit")
+        create_claim(
+            self.root, scope="changed-app", owner="agent-a", run_id="run-a",
+            task="edit", paths=["app.txt"],
+        )
+        (self.root / "app.txt").write_text("changed\n", encoding="utf-8")
+        result = work_results.complete_claim(
+            self.root, result_id="result-a", scope="changed-app", owner="agent-a",
+            run_id="run-a", summary="done", validation_evidence="reviewed",
+        )
+        leave_run(
+            self.root, run_id="run-a", owner="agent-a", outcome="completed", summary="done",
+        )
+        archive = Path(result["claim_archive"])
+        result_path = resolve(self.root).state_root / "work-results/result-a.json"
+        archive_record = json.loads(archive.read_bytes())
+        result_record = json.loads(result_path.read_bytes())
+        paths = [f"generated/{index:05d}-{'x' * 100}.txt" for index in range(2500)]
+        result_record.update(actual_paths=paths, dirty_paths=paths)
+        archive_record["completion_result"] = result_record
+        archive_contents = json.dumps(archive_record).encode()
+        result_contents = json.dumps(result_record).encode()
+        archive.write_bytes(archive_contents)
+        result_path.write_bytes(result_contents)
+        self.assertGreater(len(archive_contents), MAX_SNAPSHOT_BYTES)
+        self.assertGreater(len(result_contents), MAX_SNAPSHOT_BYTES)
+        database = Path(self.temporary.name) / "observer.sqlite3"
+        with Catalog(database) as catalog:
+            collected = catalog.collect_workspace(self.root)
+            records = {
+                row["kind"]: json.loads(row["record_json"])
+                for row in catalog.connection.execute(
+                    "SELECT kind, record_json FROM snapshots WHERE kind IN ('claim', 'work-result')"
+                )
+            }
+            self.assertEqual(collected["invalid_count"], 0)
+            self.assertEqual(records["claim"]["result_id"], "result-a")
+            self.assertEqual(records["work-result"]["result_id"], "result-a")
+            self.assertNotIn("completion_result", records["claim"])
+            self.assertNotIn("actual_paths", records["work-result"])
+            self.assertNotIn("dirty_paths", records["work-result"])
+            self.assertEqual(catalog.collect_workspace(self.root)["reused_snapshots"], 2)
+            self.assertEqual(archive.read_bytes(), archive_contents)
+            self.assertEqual(result_path.read_bytes(), result_contents)
+
+            result_path.write_text("broken JSON", encoding="utf-8")
+            changed = catalog.collect_workspace(self.root)
+            self.assertEqual(changed["collection_issue_counts"], {"snapshot_invalid": 1})
+            self.assertEqual(changed["reused_snapshots"], 1)
+            report = catalog.report()
+            counts = report["diagnostic_summary"]["counts"]
+            self.assertEqual(counts["work-result.terminal-event-without-snapshot"], 1)
+            self.assertNotIn("claim.terminal-event-without-snapshot", counts)
+
+            archive.unlink()
+            result_path.unlink()
+            self.assertEqual(catalog.collect_workspace(self.root)["invalid_count"], 0)
+            dashboard = build_dashboard(catalog.connection)
+            paired = [
+                item for item in dashboard["diagnostics"]
+                if item["code"] == "completion.terminal-snapshots-missing"
+            ]
+            self.assertEqual(len(paired), 1)
+            self.assertCountEqual(paired[0]["object_ids"], ["changed-app", "result-a"])
+            self.assertEqual(dashboard["projects"][0]["diagnostic_count"], 1)
+
     def test_contention_participants_are_not_reported_as_non_collaborative(self) -> None:
         initialize(self.root)
         join_run(self.root, run_id="run-active", owner="agent-active", task="first edit")
@@ -105,6 +174,8 @@ class ObserverIntegrityTest(GitWorkspaceTest):
         self.assertEqual(len(waiting), 1)
         self.assertEqual(waiting[0]["object_id"], "pending-scope")
         self.assertEqual(waiting[0]["severity"], "info")
+        self.assertEqual(waiting[0]["owner"], "agent-pending")
+        self.assertEqual(waiting[0]["original_claim_owners"], ["agent-active"])
         self.assertEqual(waiting_report["contention"]["active"], 0)
         release_claim(
             self.root,
@@ -120,6 +191,13 @@ class ObserverIntegrityTest(GitWorkspaceTest):
             outcome="completed",
             summary="first edit done",
         )
+        with Catalog(database) as catalog:
+            catalog.collect_workspace(self.root)
+            decision = next(
+                item for item in catalog.report()["diagnostics"]
+                if item["code"] == "claim.pending-after-wait"
+            )
+            self.assertEqual(decision["original_claim_owners"], [])
         activate_pending_claim(
             self.root,
             scope="pending-scope",
@@ -451,6 +529,7 @@ class ObserverIntegrityTest(GitWorkspaceTest):
             second = catalog.collect_workspace(self.root)
             clean = catalog.report(workspace=workspace_id(self.root))
         self.assertEqual(first["invalid_count"], 300)
+        self.assertEqual(first["collection_issue_counts"], {"event_invalid": 300})
         self.assertEqual(len(first["invalid_records"]), 20)
         self.assertTrue(first["invalid_records_truncated"])
         self.assertEqual(blocked["integrity"]["counts"]["event.source-invalid"], 300)
@@ -527,6 +606,13 @@ class ObserverIntegrityTest(GitWorkspaceTest):
             collected = catalog.collect_workspace(self.root)
             report = catalog.report(workspace=workspace_id(self.root))
         self.assertEqual(collected["invalid_count"], 4)
+        self.assertEqual(collected["collection_issue_counts"], {
+            "event_invalid": 2, "snapshot_oversized": 1, "snapshot_invalid": 1,
+        })
+        collection_diagnostic = next(
+            item for item in report["diagnostics"] if item["code"] == "observer.collection-incomplete"
+        )
+        self.assertEqual(collection_diagnostic["issue_counts"], collected["collection_issue_counts"])
         self.assertEqual(report["event_count"], 0)
         self.assertEqual(report["snapshots"], {})
         self.assertEqual(report["integrity"]["counts"]["event.source-invalid"], 2)

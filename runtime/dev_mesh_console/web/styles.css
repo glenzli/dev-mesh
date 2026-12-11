@@ -420,6 +420,7 @@ select, input {
 .active-identity strong, .active-identity span, .diagnostic-identity strong, .diagnostic-identity span,
 .event-identity strong, .event-identity span { display: block; }
 .active-identity strong, .diagnostic-identity strong, .event-identity strong { margin-bottom: 3px; font-size: 12px; }
+.event-record-link { display: block; margin-bottom: 3px; color: var(--text); font-size: 12px; font-weight: 650; }
 .active-identity span, .diagnostic-identity span, .event-identity span { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .object-status { color: var(--muted); font: 11px ui-monospace, monospace; }
 .severity-badge { flex: 0 0 auto; min-width: 40px; padding: 3px 5px; border-radius: 5px; text-align: center; font-size: 10px; font-weight: 800; }

@@ -190,6 +190,29 @@
           <div id="events" class="event-list"></div>
         </details>
       </section>
+
+      <details id="archive-panel" class="panel events-panel">
+        <summary class="panel-heading">
+          <h2 data-i18n="archive.title">历史归档</h2>
+          <span id="archive-count" class="panel-count">—</span>
+        </summary>
+        <div class="history-toolbar">
+          <label class="visually-hidden" for="archive-month" data-i18n="archive.month">归档月份（UTC）</label>
+          <select id="archive-month" disabled></select>
+          <button id="archive-preview" class="button secondary" type="button" data-i18n="archive.preview">归档预览</button>
+        </div>
+        <form class="history-filters" action="/api/event" method="get" target="_blank" rel="noopener">
+          <input id="archive-lookup-workspace" type="hidden" name="workspace">
+          <label class="visually-hidden" for="archive-event-id" data-i18n="archive.eventId">事件 ID</label>
+          <input id="archive-event-id" name="id" type="search" autocomplete="off" required>
+          <button class="button secondary" type="submit" data-i18n="archive.lookup">按 ID 查找</button>
+        </form>
+        <p id="archive-feedback" class="history-note" role="status" hidden></p>
+        <div id="archive-events" class="event-list"></div>
+        <div id="archive-navigation" class="history-toolbar" hidden>
+          <button id="archive-more" class="button secondary" type="button" data-i18n="history.more">显示更多</button>
+        </div>
+      </details>
     </main>
 
     <dialog id="root-dialog" aria-labelledby="root-dialog-title">

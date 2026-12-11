@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Iterable
 
@@ -14,9 +15,18 @@ from dev_mesh_coord.constants import PROTOCOL, PROTOCOL_VERSION
 from dev_mesh_coord.errors import ProtocolError
 from dev_mesh_coord.storage import now
 
+from .retention import archive_due
 from .reports import build_report
 from .source_plane import SourcePlaneError, resolve_source_plane
-from .source_validation import event_record, event_source, snapshot_record
+from .source_validation import (
+    COMPACT_SNAPSHOT_FIELDS,
+    COMPACT_SNAPSHOT_KINDS,
+    SnapshotTooLarge,
+    event_record,
+    event_source,
+    snapshot_record,
+    snapshot_source,
+)
 
 
 SKIP_DIRECTORIES = {".git", ".dev-mesh", ".agent-coordination", "node_modules", "target", "dist"}
@@ -160,6 +170,20 @@ class Catalog:
                 ON events(workspace_id, protocol_version, at);
             CREATE INDEX IF NOT EXISTS events_owner_run
                 ON events(owner, run_id, at);
+            CREATE INDEX IF NOT EXISTS events_workspace_source
+                ON events(workspace_id, protocol_version, source_path);
+            CREATE TABLE IF NOT EXISTS event_archives (
+                archive_id INTEGER PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                protocol_version TEXT NOT NULL,
+                month TEXT NOT NULL,
+                event_count INTEGER NOT NULL,
+                payload_bytes INTEGER NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                compressed BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS event_archives_month
+                ON event_archives(protocol_version, month, workspace_id);
             CREATE TABLE IF NOT EXISTS integrity_findings (
                 workspace_id TEXT NOT NULL,
                 protocol_version TEXT NOT NULL,
@@ -190,6 +214,12 @@ class Catalog:
             )
         if "issue_code" not in workspace_columns:
             self.connection.execute("ALTER TABLE workspaces ADD COLUMN issue_code TEXT")
+        if "collection_issue_counts" not in workspace_columns:
+            self.connection.execute(
+                "ALTER TABLE workspaces ADD COLUMN collection_issue_counts TEXT"
+            )
+        if "retention_checked_on" not in workspace_columns:
+            self.connection.execute("ALTER TABLE workspaces ADD COLUMN retention_checked_on TEXT")
         finding_columns = {
             str(row[1])
             for row in self.connection.execute("PRAGMA table_info(integrity_findings)")
@@ -205,6 +235,11 @@ class Catalog:
             # The candidate has not been published. Preserve collected events while
             # establishing an exact-byte baseline on their next source observation.
             self.connection.execute("ALTER TABLE events ADD COLUMN source_sha256 TEXT")
+        if "archive_id" not in event_columns:
+            self.connection.execute("ALTER TABLE events ADD COLUMN archive_id INTEGER")
+        self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS events_archive ON events(archive_id) WHERE archive_id IS NOT NULL"
+        )
 
         snapshot_table = list(self.connection.execute("PRAGMA table_info(snapshots)"))
         snapshot_columns = {str(row[1]) for row in snapshot_table}
@@ -226,6 +261,7 @@ class Catalog:
             # Snapshots are a replaceable projection. Rebuild the unpublished shape
             # instead of collapsing distinct archived instances of a reused semantic id.
             self.connection.execute("DROP TABLE snapshots")
+            snapshot_columns.clear()
         self.connection.execute(
             """
             CREATE TABLE IF NOT EXISTS snapshots (
@@ -238,13 +274,27 @@ class Catalog:
                 record_json TEXT NOT NULL,
                 source_path TEXT NOT NULL,
                 observed_at TEXT NOT NULL,
+                source_sha256 TEXT,
                 PRIMARY KEY (
                     workspace_id, protocol_version, kind, object_id, lifecycle, source_path
                 )
             )
             """
         )
+        if snapshot_columns and "source_sha256" not in snapshot_columns:
+            self.connection.execute("ALTER TABLE snapshots ADD COLUMN source_sha256 TEXT")
         self.connection.commit()
+
+    def _clear_previous_source(self, workspace: str) -> None:
+        for table in ("events", "snapshots", "integrity_findings", "event_archives"):
+            self.connection.execute(
+                f"DELETE FROM {table} WHERE workspace_id = ? AND protocol_version = ?",
+                (workspace, PROTOCOL_VERSION),
+            )
+        self.connection.execute(
+            "UPDATE workspaces SET retention_checked_on = NULL WHERE workspace_id = ? AND protocol_version = ?",
+            (workspace, PROTOCOL_VERSION),
+        )
 
     def _record_integrity_finding(
         self,
@@ -288,12 +338,11 @@ class Catalog:
         identifier = workspace_id(plane.workspace_root)
         inserted = 0
         invalid: list[str] = []
-        invalid_count = 0
+        issue_counts: Counter[str] = Counter()
         collected_at = now()
 
-        def record_invalid(message: str) -> None:
-            nonlocal invalid_count
-            invalid_count += 1
+        def record_invalid(message: str, reason: str) -> None:
+            issue_counts[reason] += 1
             if len(invalid) < MAX_INVALID_RECORDS:
                 invalid.append(message)
 
@@ -314,11 +363,7 @@ class Catalog:
             if previous_source_version is not None and previous_source_version != plane.version:
                 # A source cutover replaces the observed authority namespace. Do not
                 # reinterpret the retired source as missing or mutated current evidence.
-                for table in ("events", "snapshots", "integrity_findings"):
-                    self.connection.execute(
-                        f"DELETE FROM {table} WHERE workspace_id = ? AND protocol_version = ?",
-                        (identifier, PROTOCOL_VERSION),
-                    )
+                self._clear_previous_source(identifier)
             # A first-seen invalid source is a current collection condition, not an
             # immutable authority fact. Preserve its row but resolve it unless this
             # scan observes the same violation again.
@@ -367,7 +412,8 @@ class Catalog:
                         observed_sha256="unreadable-" + hashlib.sha256(str(error).encode("utf-8")).hexdigest(),
                         observed_at=now(),
                     )
-                    record_invalid(f"{path.name}: {error}")
+                    reason = "event_mutated" if source_existing is not None else "event_invalid"
+                    record_invalid(f"{path.name}: {error}", reason)
                     continue
                 if source_existing is not None:
                     expected_sha256 = source_existing["source_sha256"]
@@ -389,7 +435,7 @@ class Catalog:
                             observed_sha256=source_sha256,
                             observed_at=now(),
                         )
-                        record_invalid(f"{path.name}: immutable event source changed")
+                        record_invalid(f"{path.name}: immutable event source changed", "event_mutated")
                     continue
                 try:
                     record = event_record(
@@ -409,7 +455,7 @@ class Catalog:
                         observed_sha256=source_sha256,
                         observed_at=now(),
                     )
-                    record_invalid(f"{path.name}: {error}")
+                    record_invalid(f"{path.name}: {error}", "event_invalid")
                     continue
                 event_id = str(record["event_id"])
                 existing = self.connection.execute(
@@ -440,7 +486,7 @@ class Catalog:
                             observed_sha256=source_sha256,
                             observed_at=now(),
                         )
-                        record_invalid(f"{path.name}: immutable event source changed")
+                        record_invalid(f"{path.name}: immutable event source changed", "event_mutated")
                     continue
                 cursor = self.connection.execute(
                     """
@@ -490,52 +536,92 @@ class Catalog:
                     observed_at=now(),
                 )
 
-            self.connection.execute(
-                "DELETE FROM snapshots WHERE workspace_id = ? AND protocol_version = ?",
-                (identifier, PROTOCOL_VERSION),
-            )
+            previous_snapshots = {
+                (row["kind"], row["lifecycle"], row["source_path"]): row
+                for row in self.connection.execute(
+                    """
+                    SELECT rowid, kind, lifecycle, source_path, source_sha256 FROM snapshots
+                    WHERE workspace_id = ? AND protocol_version = ?
+                    """,
+                    (identifier, PROTOCOL_VERSION),
+                )
+            }
             observed_at = collected_at
             snapshot_count = 0
+            reused_snapshots = 0
             for kind, lifecycle, relative in SNAPSHOT_DIRECTORIES:
                 directory = plane.state_root / relative
+                compact = (kind, lifecycle) in COMPACT_SNAPSHOT_KINDS
+                historical = lifecycle == "archive" or compact
                 for path in sorted(directory.glob("*.json")):
+                    source_key = (kind, lifecycle, str(path))
+                    previous = previous_snapshots.get(source_key)
                     try:
+                        encoded = snapshot_source(path, plane.state_root, kind, lifecycle)
+                        source_sha256 = hashlib.sha256(encoded).hexdigest() if historical else None
+                        if source_sha256 is not None and previous is not None and (
+                            previous["source_sha256"] == source_sha256
+                        ):
+                            del previous_snapshots[source_key]
+                            snapshot_count += 1
+                            reused_snapshots += 1
+                            continue
                         record = snapshot_record(
                             path,
-                            plane.state_root,
+                            encoded,
                             kind,
                             lifecycle,
                             protocol_version=plane.version,
                         )
                     except (ProtocolError, OSError) as error:
-                        record_invalid(f"{path.relative_to(plane.state_root)}: {error}")
+                        reason = (
+                            "snapshot_oversized" if isinstance(error, SnapshotTooLarge)
+                            else "snapshot_invalid"
+                        )
+                        record_invalid(f"{path.relative_to(plane.state_root)}: {error}", reason)
                         continue
+                    if previous is not None:
+                        self.connection.execute(
+                            "DELETE FROM snapshots WHERE rowid = ?", (previous["rowid"],)
+                        )
+                        del previous_snapshots[source_key]
+                    object_id = _object_id(kind, record, path)
+                    if compact:
+                        record = {
+                            field: record[field] for field in COMPACT_SNAPSHOT_FIELDS if field in record
+                        }
                     self.connection.execute(
                         """
                         INSERT INTO snapshots (
                             workspace_id, protocol_version, kind, object_id,
-                            lifecycle, status, record_json, source_path, observed_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            lifecycle, status, record_json, source_path, observed_at, source_sha256
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             identifier,
                             PROTOCOL_VERSION,
                             kind,
-                            _object_id(kind, record, path),
+                            object_id,
                             lifecycle,
                             record.get("status"),
                             json.dumps(record, ensure_ascii=False, sort_keys=True),
                             str(path),
                             observed_at,
+                            source_sha256,
                         ),
                     )
                     snapshot_count += 1
+            self.connection.executemany(
+                "DELETE FROM snapshots WHERE rowid = ?",
+                ((previous["rowid"],) for previous in previous_snapshots.values()),
+            )
             self.connection.execute(
                 """
                 INSERT INTO workspaces (
                     workspace_id, protocol_version, root, last_collected_at, last_error,
-                    last_seen_scan, not_observed_since, source_protocol_version, issue_code
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL)
+                    last_seen_scan, not_observed_since, source_protocol_version, issue_code,
+                    collection_issue_counts
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)
                 ON CONFLICT(workspace_id, protocol_version) DO UPDATE SET
                     root = excluded.root,
                     last_collected_at = excluded.last_collected_at,
@@ -543,7 +629,8 @@ class Catalog:
                     last_seen_scan = COALESCE(excluded.last_seen_scan, workspaces.last_seen_scan),
                     not_observed_since = NULL,
                     source_protocol_version = excluded.source_protocol_version,
-                    issue_code = NULL
+                    issue_code = NULL,
+                    collection_issue_counts = excluded.collection_issue_counts
                 """,
                 (
                     identifier,
@@ -553,17 +640,21 @@ class Catalog:
                     "\n".join(invalid) if invalid else None,
                     scan_id,
                     plane.version,
+                    json.dumps(issue_counts, sort_keys=True),
                 ),
             )
+        invalid_count = sum(issue_counts.values())
         return {
             "workspace_id": identifier,
             "root": str(plane.workspace_root),
             "source_protocol_version": plane.version,
             "inserted_events": inserted,
             "snapshots": snapshot_count,
+            "reused_snapshots": reused_snapshots,
             "invalid_records": invalid,
             "invalid_count": invalid_count,
             "invalid_records_truncated": invalid_count > len(invalid),
+            "collection_issue_counts": dict(issue_counts),
         }
 
     def collect_roots(self, roots: Iterable[Path], *, max_depth: int = 5) -> dict[str, object]:
@@ -589,11 +680,7 @@ class Catalog:
                     and previous is not None
                     and previous["source_protocol_version"] != source_protocol_version
                 ):
-                    for table in ("events", "snapshots", "integrity_findings"):
-                        self.connection.execute(
-                            f"DELETE FROM {table} WHERE workspace_id = ? AND protocol_version = ?",
-                            (identifier, PROTOCOL_VERSION),
-                        )
+                    self._clear_previous_source(identifier)
                 self.connection.execute(
                     """
                     INSERT INTO workspaces (
@@ -607,7 +694,8 @@ class Catalog:
                         last_seen_scan = excluded.last_seen_scan,
                         not_observed_since = NULL,
                         source_protocol_version = excluded.source_protocol_version,
-                        issue_code = excluded.issue_code
+                        issue_code = excluded.issue_code,
+                        collection_issue_counts = NULL
                     """,
                     (
                         identifier,
@@ -654,6 +742,7 @@ class Catalog:
             "workspace_count": len(results),
             "inserted_events": sum(int(item["inserted_events"]) for item in results),
             "discovery_issues": discovery_issues,
+            "archived_events": archive_due(self.connection, scan_id=scan_id),
         }
 
     def report(self, *, workspace: str | None = None, stale_after_seconds: int = 1800) -> dict[str, object]:
