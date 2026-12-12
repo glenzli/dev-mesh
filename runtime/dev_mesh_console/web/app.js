@@ -3,6 +3,7 @@ import { dashboardPresentation } from "/dashboard_presentation.js";
 import {createRootPicker} from "/root_picker.js";
 import {activeWorkGroups, createActivityHistory} from "/activity_history.js";
 import {createArchiveHistory, eventRecordLink} from "/archive_history.js";
+import {enhanceSelect} from "/select_picker.js";
 import { renderFlow } from "/graph.js";
 import {
   projectHasSignal,
@@ -465,6 +466,7 @@ function renderWorkspaceOptions() {
 function selectWorkspace(workspaceId) {
   state.workspace = state.workspace === workspaceId ? "" : workspaceId;
   nodes.workspace.value = state.workspace;
+  syncWorkspaceSelect();
   state.flowDisclosureTouched = false;
   nodes["flow-panel"].open = false;
   loadDashboard();
@@ -1046,10 +1048,13 @@ translatePlaceholders();
 nodes.window.value = String(state.window);
 applyTheme(localStorage.getItem("dev-mesh-theme") || "system");
 applyTranslations();
+const syncWorkspaceSelect = enhanceSelect(nodes.workspace);
+document.querySelectorAll("select:not(#workspace)").forEach(enhanceSelect);
 updateTopbarActions();
 openLinkedSection(document.getElementById(location.hash.slice(1)));
 loadDashboard();
 setInterval(() => {
   if (!document.hidden && !state.loading && !document.activeElement?.closest("#flow-panel, #insights, #active-details, #archive-panel")
+      && !document.querySelector('.select-trigger[aria-expanded="true"]')
       && !nodes["root-dialog"].open && !nodes["run-close-dialog"].open) loadDashboard();
 }, 15000);
